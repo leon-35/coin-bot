@@ -144,33 +144,40 @@ def macd_hist(closes):
     return macd[-1] - sig[-1]
 
 
-def analyze(price, h1_change, candles):
-    if candles is None:
-        return {"go": False, "reasons": ["grafik verisi alınamadı"], "rsi": None, "e20": None}
-
-    highs, lows, closes = candles
-    e20 = ema_series(closes, 20)[-1]
-    e50 = ema_series(closes, 50)[-1]
-    r = rsi(closes)
-    a = atr(highs, lows, closes)
-    hist = macd_hist(closes)
-
+def evaluate(direction, price, h1, e20, e50, r, a, hist):
     reasons = []
-    if not (price > e20 > e50):
-        reasons.append("trend yukarı değil (fiyat > EMA20 > EMA50 sağlanmıyor)")
-    if r < RSI_MIN:
-        reasons.append(f"RSI zayıf ({r:.0f})")
-    if r > RSI_MAX:
-        reasons.append(f"RSI aşırı alımda ({r:.0f})")
-    if hist <= 0:
-        reasons.append("MACD momentumu negatif")
-    if a > 0 and (price - e20) / a > MAX_EXTENSION_ATR:
-        reasons.append("fiyat ortalamadan çok uzaklaştı (kovalama riski)")
-    if h1_change is not None:
-        if h1_change > H1_CHANGE_MAX:
-            reasons.append(f"son 1 saatte sert yükselmiş (%{h1_change:.1f})")
-        if h1_change < H1_CHANGE_MIN:
-            reasons.append(f"son 1 saatte geri düşüyor (%{h1_change:.1f})")
+    if direction == "LONG":
+        if not (price > e20 > e50):
+            reasons.append("trend yukarı değil (fiyat > EMA20 > EMA50 sağlanmıyor)")
+        if r < RSI_MIN:
+            reasons.append(f"RSI zayıf ({r:.0f})")
+        if r > RSI_MAX:
+            reasons.append(f"RSI aşırı alımda ({r:.0f})")
+        if hist <= 0:
+            reasons.append("MACD momentumu negatif")
+        if a > 0 and (price - e20) / a > MAX_EXTENSION_ATR:
+            reasons.append("fiyat ortalamadan çok yukarı uzaklaştı (kovalama riski)")
+        if h1 is not None:
+            if h1 > H1_CHANGE_MAX:
+                reasons.append(f"son 1 saatte sert yükselmiş (%{h1:.1f})")
+            if h1 < H1_CHANGE_MIN:
+                reasons.append(f"son 1 saatte geri düşüyor (%{h1:.1f})")
+    else:
+        if not (price < e20 < e50):
+            reasons.append("trend aşağı değil (fiyat < EMA20 < EMA50 sağlanmıyor)")
+        if r > 100 - RSI_MIN:
+            reasons.append(f"RSI yeterince zayıf değil ({r:.0f})")
+        if r < 100 - RSI_MAX:
+            reasons.append(f"RSI aşırı satımda ({r:.0f})")
+        if hist >= 0:
+            reasons.append("MACD momentumu pozitif")
+        if a > 0 and (e20 - price) / a > MAX_EXTENSION_ATR:
+            reasons.append("fiyat ortalamadan çok aşağı gitmiş (geç kalma riski)")
+        if h1 is not None:
+            if h1 < -H1_CHANGE_MAX:
+                reasons.append(f"son 1 saatte sert düşmüş (%{h1:.1f})")
+            if h1 > -H1_CHANGE_MIN:
+                reasons.append(f"son 1 saatte yükseliyor (%{h1:.1f})")
 
     risk = STOP_ATR_MULT * a
     risk_pct = risk / price * 100
@@ -180,18 +187,33 @@ def analyze(price, h1_change, candles):
         risk = price * MIN_RISK_PCT / 100
         risk_pct = MIN_RISK_PCT
 
-    stop = price - risk
-    tps = [price + risk * m for m in TP_R]
+    sign = 1 if direction == "LONG" else -1
     return {
-        "go": not reasons,
+        "ok": not reasons,
         "reasons": reasons,
-        "rsi": r,
-        "e20": e20,
         "entry": price,
-        "stop": stop,
+        "stop": price - sign * risk,
         "risk_pct": risk_pct,
-        "tps": tps,
+        "tps": [price + sign * risk * m for m in TP_R],
     }
+
+
+def analyze(price, h1_change, candles):
+    if candles is None:
+        no = {"ok": False, "reasons": ["grafik verisi alınamadı"]}
+        return {"dir": "NONE", "long": no, "short": no, "rsi": None, "e20": None}
+
+    highs, lows, closes = candles
+    e20 = ema_series(closes, 20)[-1]
+    e50 = ema_series(closes, 50)[-1]
+    r = rsi(closes)
+    a = atr(highs, lows, closes)
+    hist = macd_hist(closes)
+
+    lg = evaluate("LONG", price, h1_change, e20, e50, r, a, hist)
+    sh = evaluate("SHORT", price, h1_change, e20, e50, r, a, hist)
+    direction = "LONG" if lg["ok"] else ("SHORT" if sh["ok"] else "NONE")
+    return {"dir": direction, "long": lg, "short": sh, "rsi": r, "e20": e20}
 
 
 def fp(x):
@@ -215,37 +237,45 @@ def build_message(coin, q, vol_change, res):
     h1 = q.get("percent_change_1h")
     h1_txt = f"%{h1:.2f}" if h1 is not None else "-"
     rsi_txt = f"{res['rsi']:.0f}" if res.get("rsi") is not None else "-"
-    head = "✅" if res["go"] else "⛔"
-    verdict = "İŞLEME GİR" if res["go"] else "İŞLEME GİRME"
+    d = res["dir"]
+    if d == "LONG":
+        title = f"✅ {coin['name']} ({coin['symbol']}) - LONG'A GİR"
+    elif d == "SHORT":
+        title = f"🔻 {coin['name']} ({coin['symbol']}) - SHORT'A GİR"
+    else:
+        title = f"⛔ {coin['name']} ({coin['symbol']}) - İŞLEME GİRME"
 
     lines = [
-        f"{head} {coin['name']} ({coin['symbol']}) - {verdict}",
+        title,
         f"Fiyat: {fp(price)} $",
         f"24s: %{q['percent_change_24h']:.2f} | 1s: {h1_txt} | RSI(1s): {rsi_txt}",
         f"Hacim: {fmt_money(q['volume_24h'])} (değişim %{vol_change:.0f})",
         "",
     ]
 
-    if res["go"]:
-        entry, stop, tps = res["entry"], res["stop"], res["tps"]
-        rp = res["risk_pct"]
+    if d in ("LONG", "SHORT"):
+        p = res["long"] if d == "LONG" else res["short"]
+        rp = p["risk_pct"]
         lines += [
-            "🎯 İşlem planı",
-            f"Giriş: {fp(entry)} $",
-            f"Stop-loss: {fp(stop)} $ (-%{rp:.1f})",
-            f"TP1: {fp(tps[0])} $ (+%{rp * TP_R[0]:.1f}) -> pozisyonun %40'ını sat, stop'u girişe çek",
-            f"TP2: {fp(tps[1])} $ (+%{rp * TP_R[1]:.1f}) -> %40'ını sat",
-            f"TP3: {fp(tps[2])} $ (+%{rp * TP_R[2]:.1f}) -> kalanı sat, işlemden çık",
+            f"🎯 {d} işlem planı",
+            f"Giriş: {fp(p['entry'])} $",
+            f"Stop-loss: {fp(p['stop'])} $ (girişten %{rp:.1f} uzakta)",
+            f"TP1: {fp(p['tps'][0])} $ (%{rp * TP_R[0]:.1f}) -> pozisyonun %40'ını kapat, stop'u girişe çek",
+            f"TP2: {fp(p['tps'][1])} $ (%{rp * TP_R[1]:.1f}) -> %40'ını kapat",
+            f"TP3: {fp(p['tps'][2])} $ (%{rp * TP_R[2]:.1f}) -> kalanı kapat, işlemden çık",
             f"Risk/ödül: 1:{TP_R[-1]}",
             "Stop'a gelirse tamamını kapat.",
         ]
+        if d == "SHORT":
+            lines.append("Not: Short için vadeli işlem hesabı gerekir; kaldıraç riski artırır.")
     else:
-        lines.append("Girmeme nedenleri:")
-        for r in res["reasons"]:
+        lines.append("Long için uygun değil:")
+        for r in res["long"]["reasons"]:
             lines.append(f"- {r}")
-        e20 = res.get("e20")
-        if e20 and price > e20:
-            lines.append(f"İzleme seviyesi (EMA20): {fp(e20)} $")
+        lines.append("")
+        lines.append("Short için uygun değil:")
+        for r in res["short"]["reasons"]:
+            lines.append(f"- {r}")
 
     lines += [
         "",
@@ -264,9 +294,11 @@ def load_state():
     state = {}
     for k, v in raw.items():
         if isinstance(v, dict):
+            if "dir" not in v:
+                v = {"t": v.get("t", 0), "dir": "LONG" if v.get("go") else "NONE"}
             state[k] = v
         else:
-            state[k] = {"t": v, "go": False}
+            state[k] = {"t": v, "dir": "NONE"}
     return state
 
 
@@ -293,10 +325,11 @@ def main():
         sym = coin["symbol"]
         res = analyze(q["price"], q.get("percent_change_1h"), fetch_candles(sym))
         prev = state.get(sym)
-        if prev and now - prev["t"] < cooldown and not (res["go"] and not prev["go"]):
+        is_signal = res["dir"] in ("LONG", "SHORT")
+        if prev and now - prev["t"] < cooldown and not (is_signal and prev["dir"] != res["dir"]):
             continue
-        state[sym] = {"t": now, "go": res["go"]}
-        items.append((res["go"], build_message(coin, q, vol_change, res)))
+        state[sym] = {"t": now, "dir": res["dir"]}
+        items.append((is_signal, build_message(coin, q, vol_change, res)))
 
     items.sort(key=lambda x: not x[0])
     for _, msg in items:
