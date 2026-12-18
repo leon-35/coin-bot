@@ -1,0 +1,39 @@
+name: Coin Tarama
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Test mesajı gönder (true/false)"
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: Tara
+        env:
+          CMC_API_KEY: ${{ secrets.CMC_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python scan.py ${{ github.event.inputs.test == 'true' && '--test' || '' }}
+
+      - name: Durumu kaydet
+        run: |
+          git config user.name "coin-bot"
+          git config user.email "coin-bot@users.noreply.github.com"
+          git add state.json
+          git diff --staged --quiet || (git commit -m "state" && git push)
